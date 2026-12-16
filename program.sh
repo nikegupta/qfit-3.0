@@ -6,7 +6,7 @@
 #
 # Runs, in order:
 #   0a. convert_ligs                     -> LIG_PDB_DIR/<ligand_name>*/<ligand_name>*.mol2
-#   0b. calc_apo_rscc (of INPUT_PDB_PATTERN) -> <dataset>/<dataset>-aligned-structure_rscc.csv
+#   0b. calc_apo_rscc (of INPUT_PDB_PATTERN) -> <dataset>/<INPUT_PDB_PATTERN%.pdb>_rscc.csv
 #   0c. calc_ref_set_rscc (only with -c) -> REF_SET/<dataset>/<REF_SET_PDB_PATTERN%.pdb>_rscc.csv
 #   0d. ref_set_despot (only with -c and <despot_run_name>): symmetry_expand + mol2 conversion +
 #       DESPOT score_complex.py on the reference structure
@@ -23,8 +23,7 @@
 #   STAGE_3: Filter
 #   3a. filter                          -> .../<filter_run_name>/
 #   3b. rsr_backbone                    -> .../<filter_run_name>/
-#   3c. calc_backbone_refined_rscc      -> .../<filter_run_name>/
-#   3d. plot_lig_vs_ref_filter1, plot_residues_vs_ref_backbone (only with -c)
+#   3d. plot_lig_vs_ref_filter1 (only with -c)
 #                                        -> GRAPHS_DIR/<run_name>/.../<filter_run_name>/
 #   STAGE_4: PLACER2
 #   4a. placer2                         -> .../<placer2_run_name>/
@@ -114,8 +113,8 @@
 # Input structure: each dataset's starting (apo) model is DATASETS_DIR/<dataset>/<INPUT_PDB_PATTERN>,
 # with {dataset} replaced by the dataset id (set in the user-specified configuration below). Used by
 # calc_apo_rscc (0b), rsr_backbone (3b), build_final (6a) and despot (8a). calc_apo_rscc's output
-# keeps the fixed name <dataset>-aligned-structure_rscc.csv whatever the pattern, since
-# rscc_common.py reads that name.
+# csv name is derived from INPUT_PDB_PATTERN itself (<INPUT_PDB_PATTERN%.pdb>_rscc.csv, same
+# convention as calc_ref_set_rscc's output), so rscc_common.py locates it the same way.
 
 set -uo pipefail
 
@@ -152,15 +151,26 @@ Only <run_name> is required. Supplying fewer than all eight names runs only
 that many stages of the pipeline (see header comment for the stage list).
 
 Options:
-  -n <num_placer_confs>    Number of PLACER conformers for round 1 (placer -n). Default: 100
-  -n2 <num_placer2_confs>  Number of PLACER conformers for round 2 (placer2 -n). Default: 251
-                           (251, not a round number: DESPOT's score_complex.py has an
-                           off-by-one chunking bug that crashes with "ValueError: No
-                           objects to concatenate" whenever the total number of placer2
-                           conformers sent to it - num_placer2_confs * (number of
-                           surviving filter_1 cluster_reps) - lands exactly on a multiple
-                           of its CHUNK_SIZE (2000, 4000, ...); 251 avoids landing on
-                           those multiples for any plausible cluster_reps count.
+  -n <num_placer_confs>    Number of PLACER conformers for round 1 (placer -n). Default: auto -
+                           10x that ligand's heavy-atom count (count_heavy_atoms_mol2),
+                           computed per-ligand. Pass a number to use a fixed count for every
+                           ligand instead (the old default was 100).
+  -n2 <num_placer2_confs>  Number of PLACER conformers for round 2 (placer2 -n). Default: auto -
+                           (10x that ligand's heavy-atom count) + 1, computed per-ligand. The
+                           +1 (not a bare 10x) keeps the auto count off round multiples of 10,
+                           making it less likely to land on a multiple of DESPOT's
+                           score_complex.py CHUNK_SIZE (2000) together with the surviving
+                           filter_1 cluster_reps count - see the off-by-one chunking bug note
+                           below - though it's not a guarantee the way the old fixed default
+                           (251) was. Pass a number to use a fixed count for every ligand
+                           instead (the old default was 251, not a round number: DESPOT's
+                           score_complex.py has an off-by-one chunking bug that crashes with
+                           "ValueError: No objects to concatenate" whenever the total number of
+                           placer2 conformers sent to it - num_placer2_confs * (number of
+                           surviving filter_1 cluster_reps) - lands exactly on a multiple of
+                           CHUNK_SIZE (2000, 4000, ...); 251 avoided landing on those multiples
+                           for any plausible cluster_reps count; pass -n2 251 explicitly if
+                           despot crashes this way).
   -g <gpu_ids>             Comma-separated GPU ids for both PLACER rounds. Default: 0
   -p <num_parallel>        CPU parallelism for every non-PLACER stage 
   -c                       Also compare results to the reference set (REF_SET). 
@@ -329,7 +339,6 @@ AGGREGATE_PROTEIN_RSCC_PY="${ANALYSIS_SCRIPTS_DIR}/aggregate_protein_rscc.py"
 AGGREGATE_LIG_RSCC_PY="${ANALYSIS_SCRIPTS_DIR}/aggregate_lig_rscc.py"
 PLOT_LIG_VS_REF_FILTER1_PY="${ANALYSIS_SCRIPTS_DIR}/plot_lig_vs_ref_filter1.py"
 PLOT_LIG_VS_REF_FILTER2_PY="${ANALYSIS_SCRIPTS_DIR}/plot_lig_vs_ref_filter2.py"
-PLOT_RESIDUES_VS_REF_BACKBONE_PY="${ANALYSIS_SCRIPTS_DIR}/plot_residues_vs_ref_backbone.py"
 PLOT_RESIDUES_VS_REF_FINAL_PY="${ANALYSIS_SCRIPTS_DIR}/plot_residues_vs_ref_final.py"
 PLOT_RESIDUES_VS_REF_ROTAMER_PY="${ANALYSIS_SCRIPTS_DIR}/plot_residues_vs_ref_rotamer.py"
 PLOT_ROTAMER_VS_PIPELINE_PY="${ANALYSIS_SCRIPTS_DIR}/plot_rotamer_vs_pipeline.py"
@@ -361,7 +370,7 @@ PROTEIN_TO_MOL2_SH="${LIG_SCRIPTS_DIR}/protein_to_mol2.sh"
 for f in "$DATASETS_FILE" "$CSV_FILE" "$RSR_SCRIPT_LIGAND" "$RSR_SCRIPT_PROTEIN" "$RSR_SCRIPT_FINAL" \
          "$RUN_PLACER_PY" "$PLOT_CLUSTER_REPS_PY" "$AGGREGATE_PROTEIN_RSCC_PY" "$AGGREGATE_LIG_RSCC_PY" \
          "$PLOT_LIG_VS_REF_FILTER1_PY" "$PLOT_LIG_VS_REF_FILTER2_PY" \
-         "$PLOT_RESIDUES_VS_REF_BACKBONE_PY" "$PLOT_RESIDUES_VS_REF_FINAL_PY" "$PLOT_RESIDUES_VS_REF_ROTAMER_PY" \
+         "$PLOT_RESIDUES_VS_REF_FINAL_PY" "$PLOT_RESIDUES_VS_REF_ROTAMER_PY" \
          "$PLOT_ROTAMER_VS_PIPELINE_PY" "$AGGREGATE_ROTAMER_WORSE_RESIDUES_PY" \
          "$CENTROID_RMSD_ALL_PY" "$CHECK_FIT_LIGAND_SYMMETRY_MATES_PY" \
          "$PLOT_LIGAND_CLASH_FILTERED_PY" \
@@ -408,13 +417,23 @@ final_run_name=""
 rotamer_run_name=""
 despot_run_name=""
 
-num_placer_confs=100
-# 251, not 250: DESPOT's score_complex.py (CHUNK_SIZE=2000) crashes with "ValueError: No
-# objects to concatenate" whenever num_placer2_confs * (surviving filter_1 cluster_reps
-# count) lands exactly on a multiple of 2000 (e.g. 500*4, 250*8). 251 avoids that for any
-# plausible cluster_reps count. num_placer_confs (round 1, above) doesn't need this - those
-# conformers never reach DESPOT, only round-2 (placer2) conformers do.
-num_placer2_confs=251
+# Empty ("") means "auto": placer_process_dataset computes -n per-ligand as 10x that ligand's
+# heavy-atom count (count_heavy_atoms_mol2), instead of a single fixed count for every ligand.
+# Set -n explicitly to go back to a fixed count for every ligand (the old default was 100).
+num_placer_confs=""
+# Empty ("") means "auto": placer2_process_dataset computes -n2 per-ligand as (10x that
+# ligand's heavy-atom count) + 1 - the +1 keeps it off round multiples of 10, for the reason
+# below, but is not a full guarantee.
+#
+# WARNING if left at "auto": DESPOT's score_complex.py (CHUNK_SIZE=2000) crashes with
+# "ValueError: No objects to concatenate" whenever the total number of placer2 conformers sent
+# to it (num_placer2_confs * surviving filter_1 cluster_reps count) lands exactly on a multiple
+# of 2000. The old fixed default, 251 (not 250), was chosen specifically to dodge that for any
+# plausible cluster_reps count; the heavy-atom-derived auto count's +1 only makes landing on
+# one less likely, not impossible. If despot crashes this way, rerun with an explicit -n2
+# override (e.g. -n2 251) instead of auto. num_placer_confs (round 1) doesn't need any of this -
+# those conformers never reach DESPOT, only round-2 (placer2) conformers do.
+num_placer2_confs=""
 gpu_ids="0"
 num_parallel=""
 compare_ref_set=0
@@ -833,8 +852,8 @@ print_run_parameters() {
     printf '  %-20s %s\n' "despot_run_name" "${despot_run_name:-<unset>}"
     echo
     echo "-- General options --"
-    printf '  %-38s %s\n' "-n (num_placer_confs)" "$num_placer_confs"
-    printf '  %-38s %s\n' "-n2 (num_placer2_confs)" "$num_placer2_confs"
+    printf '  %-38s %s\n' "-n (num_placer_confs)" "${num_placer_confs:-<auto: 10x ligand heavy atoms>}"
+    printf '  %-38s %s\n' "-n2 (num_placer2_confs)" "${num_placer2_confs:-<auto: 10x ligand heavy atoms + 1>}"
     printf '  %-38s %s\n' "-g (gpu_ids)" "$gpu_ids"
     printf '  %-38s %s\n' "-p (num_parallel)" "${num_parallel:-<unset>}"
     printf '  %-38s %s\n' "-c (compare_ref_set)" "$compare_ref_set"
@@ -990,7 +1009,7 @@ export BASE_DIR DATASETS_DIR DATASETS_FILE CSV_FILE LIG_PDB_DIR ASSIGN_BOND_ORDE
 export RSR_SCRIPT_LIGAND RSR_SCRIPT_PROTEIN RSR_SCRIPT_FINAL
 export ANALYSIS_SCRIPTS_DIR PLOT_CLUSTER_REPS_PY AGGREGATE_PROTEIN_RSCC_PY AGGREGATE_LIG_RSCC_PY
 export PLOT_LIG_VS_REF_FILTER1_PY PLOT_LIG_VS_REF_FILTER2_PY
-export PLOT_RESIDUES_VS_REF_BACKBONE_PY PLOT_RESIDUES_VS_REF_FINAL_PY PLOT_RESIDUES_VS_REF_ROTAMER_PY GRAPHS_DIR
+export PLOT_RESIDUES_VS_REF_FINAL_PY PLOT_RESIDUES_VS_REF_ROTAMER_PY GRAPHS_DIR
 export PLOT_ROTAMER_VS_PIPELINE_PY AGGREGATE_ROTAMER_WORSE_RESIDUES_PY
 export AGGREGATE_CLASH_GROUPS_PY
 export CENTROID_RMSD_ALL_PY CHECK_FIT_LIGAND_SYMMETRY_MATES_PY
@@ -1014,7 +1033,7 @@ export RUN_PLACER_PY
 # them. CSV_FILE's columns are:
 # dataset,resolution,ligand_name,a,b,c,alpha,beta,gamma,space_group,smiles
 #   LOOKUP_FILE: "dataset ligand_name resolution" (fit_ligand, filter, filter2, build_final,
-#                calc_backbone_refined_rscc, calc_final_refined_rscc)
+#                calc_final_refined_rscc)
 #   LIG_SMILES_LOOKUP_FILE: "dataset smiles" (convert_ligs, despot)
 #   DESPOT_CELL_LOOKUP_FILE: "dataset a b c alpha beta gamma space_group" (despot)
 # NOTE: `read` must consume every CSV_FILE column here, even the ones unused below - with
@@ -1057,6 +1076,21 @@ get_lig_id() {
     ' "$pdb_file"
 }
 export -f get_lig_id
+
+# Counts heavy (non-hydrogen) atoms in a ligand .mol2 file's @<TRIPOS>ATOM block (SYBYL atom
+# type column, field 6 - hydrogen's SYBYL type is always exactly "H", never a subtype). Used by
+# both PLACER rounds to size -n/-n2 as 10x this count when num_placer_confs/num_placer2_confs is
+# left at its "auto" (empty) default - see placer_process_dataset/placer2_process_dataset.
+count_heavy_atoms_mol2() {
+    local mol2_file=$1
+    awk '
+        /@<TRIPOS>ATOM/ { flag=1; next }
+        /@<TRIPOS>/ { flag=0 }
+        flag && NF >= 6 && $6 != "H" { n++ }
+        END { print n + 0 }
+    ' "$mol2_file"
+}
+export -f count_heavy_atoms_mol2
 
 # --- Helpers ---
 
@@ -1463,7 +1497,7 @@ calc_apo_rscc_process_dataset() {
     local dataset_dir="${DATASETS_DIR}/${dataset}"
 
     local structure="${dataset_dir}/${INPUT_PDB_PATTERN//\{dataset\}/${dataset}}"
-    local output_csv="${dataset_dir}/${dataset}-aligned-structure_rscc.csv"
+    local output_csv="${structure%.pdb}_rscc.csv"
 
     if [ -f "$output_csv" ]; then
         echo "Skipping [${dataset}]: ${output_csv} already exists."
@@ -1815,8 +1849,15 @@ fit_ligand_process_dataset() {
             "${pdb_file}" \
             -r ${resolution} \
             --run_name ${run_name} \
+            --input_pdb_pattern "${INPUT_PDB_PATTERN}" \
             "${fit_ligand_extra_args[@]}" \
             > "${out_dir}/ligandfit_${dir_name}.txt" 2>&1
+
+        local fit_ligand_exit=$?
+        if [ $fit_ligand_exit -ne 0 ]; then
+            log_issue "${dataset}" "ERROR [${dataset}]: fit_ligand failed on ${dir_name} with exit code ${fit_ligand_exit} (see ${out_dir}/ligandfit_${dir_name}.txt)"
+            continue
+        fi
 
         echo "  Completed: ${dataset} / ${dir_name}"
     done
@@ -1976,12 +2017,22 @@ placer_process_dataset() {
             continue
         fi
 
-        echo "  Running PLACER on: ${pdb_name}.pdb (ligand: $(basename "$ligand_mol2"), predict_ligand=${lig_id})"
+        local placer_n="$num_placer_confs"
+        if [ -z "$placer_n" ]; then
+            local heavy_atoms=$(count_heavy_atoms_mol2 "$ligand_mol2")
+            if [ -z "$heavy_atoms" ] || [ "$heavy_atoms" -le 0 ]; then
+                log_issue "${dataset}" "ERROR [${dataset}]: could not count heavy atoms in ${ligand_mol2}; skipping PLACER for ${pdb_name}.pdb." err
+                continue
+            fi
+            placer_n=$((heavy_atoms * 10))
+        fi
+
+        echo "  Running PLACER on: ${pdb_name}.pdb (ligand: $(basename "$ligand_mol2"), predict_ligand=${lig_id}, -n ${placer_n})"
 
         if ! python "$RUN_PLACER_PY" \
             --ifile "${m_output_pdb}" \
             --odir "${out_dir}/." \
-            -n ${num_placer_confs} \
+            -n ${placer_n} \
             --ligand_file "LIG:${ligand_mol2}" \
             --predict_ligand "${lig_id}" \
             --ignore_ligand_hydrogens; then
@@ -2482,83 +2533,12 @@ do_rsr_backbone() {
 }
 
 ######################################################################
-# Stage 3c: calc_backbone_refined_rscc
-######################################################################
-
-calc_backbone_refined_rscc_process_dataset() {
-    local dataset=$1
-    local dataset_dir="${DATASETS_DIR}/${dataset}"
-    local run_dir_check="${dataset_dir}/${run_name}/${placer_run_name}/${filter_run_name}"
-
-    if [ "$overwrite" -ne 1 ] && glob_nonempty "${run_dir_check}/${dataset}_backbone_refined_"*"_rscc.csv"; then
-        echo "Skipping [${dataset}]: calc_backbone_refined_rscc already complete (${run_dir_check}/${dataset}_backbone_refined_*_rscc.csv found)."
-        return 0
-    fi
-
-    conda_activate "$CONDA_ENV_QFIT"
-    shopt -s nullglob
-
-    local lookup=$(grep "^${dataset} " "$LOOKUP_FILE")
-    if [ -z "$lookup" ]; then
-        log_issue "${dataset}" "Warning: No match found for dataset ${dataset}, skipping."
-        return 1
-    fi
-
-    local resolution=$(echo "$lookup" | awk '{print $3}')
-
-    echo "Processing ${dataset}: resolution=${resolution}"
-
-    local event_maps=("${dataset_dir}/${dataset}-event_"*)
-    if [ ${#event_maps[@]} -eq 0 ]; then
-        log_issue "${dataset}" "Warning [${dataset}]: no event maps found matching ${dataset_dir}/${dataset}-event_*, skipping."
-        return 1
-    fi
-
-    local run_dir="${dataset_dir}/${run_name}/${placer_run_name}/${filter_run_name}"
-    local structures=("${run_dir}/${dataset}_backbone_refined_"*.pdb)
-    if [ ${#structures[@]} -eq 0 ]; then
-        log_issue "${dataset}" "Warning [${dataset}]: no structures found matching ${run_dir}/${dataset}_backbone_refined_*.pdb, skipping."
-        return 1
-    fi
-
-    local structure output_csv
-    local bfactor_extra_args=()
-    [ -n "$bfactor" ] && bfactor_extra_args+=(--bfactor "$bfactor")
-    for structure in "${structures[@]}"; do
-        output_csv="${structure%.pdb}_rscc.csv"
-
-        calc_rscc "${structure}" "${event_maps[@]}" "${resolution}" "${output_csv}" "${bfactor_extra_args[@]}"
-
-        local calc_exit=$?
-        if [ $calc_exit -ne 0 ]; then
-            log_issue "${dataset}" "ERROR [${dataset}]: calc_rscc failed on ${structure} with exit code ${calc_exit}"
-            continue
-        fi
-        echo "Completed [${dataset}]: ${structure} -> ${output_csv}"
-    done
-
-    echo "Completed: ${dataset}"
-}
-export -f calc_backbone_refined_rscc_process_dataset
-
-do_calc_backbone_rscc() {
-    conda_activate "$CONDA_ENV_QFIT"
-
-    echo "Starting run"
-    local start_time=$(date +%s)
-    printf '%s\n' "${DATASETS[@]}" | parallel -j "$NUM_PARALLEL_DEFAULT" calc_backbone_refined_rscc_process_dataset {}
-    echo "All jobs completed"
-    print_elapsed "$start_time"
-}
-
-######################################################################
 # Stage 3d: reference-set comparison (only runs when -c is given)
 ######################################################################
-# Pooled (cross-dataset) plots under GRAPHS_DIR/<run>/<placer>/<filter>/:
+# Pooled (cross-dataset) plot under GRAPHS_DIR/<run>/<placer>/<filter>/:
 # ligand RSCC (filter_run_name/cluster_reps.csv vs reference, matched by
-# centroid) and per-residue RSCC (backbone-refined vs reference, matched by
-# residue label). No RSCC is computed by either script - only cached values
-# already written by calc_backbone_refined_rscc/calc_ref_set_rscc are read.
+# centroid). No RSCC is computed here - only cached values already written
+# by calc_ref_set_rscc are read.
 
 do_plot_lig_vs_ref_filter1() {
     conda_activate "$CONDA_ENV_EVAL"
@@ -2575,31 +2555,14 @@ do_plot_lig_vs_ref_filter1() {
     print_elapsed "$start_time"
 }
 
-do_plot_residues_vs_ref_backbone() {
-    conda_activate "$CONDA_ENV_EVAL"
-
-    local out_dir="${GRAPHS_DIR}/${run_name}/${placer_run_name}/${filter_run_name}"
-    echo "Starting run"
-    local start_time=$(date +%s)
-    python "$PLOT_RESIDUES_VS_REF_BACKBONE_PY" \
-        "$run_name" "$placer_run_name" "$filter_run_name" \
-        --datasets-dir "$DATASETS_DIR" --datasets-file "$DATASETS_FILE" \
-        --ref-set "$REF_SET" --ref-pdb-pattern "$REF_SET_PDB_PATTERN" --graphs-dir "$out_dir"
-    echo "All jobs completed"
-    print_elapsed "$start_time"
-}
-
 filter1_ref_comparison_outputs_exist() {
     local out_dir="${GRAPHS_DIR}/${run_name}/${placer_run_name}/${filter_run_name}"
     files_exist "${out_dir}/lig_vs_reference_rscc.png" \
-                "${out_dir}/lig_vs_reference_rscc_sa_altloc.png" \
-                "${out_dir}/backbone_refined_vs_reference_rscc.png" \
-                "${out_dir}/backbone_refined_vs_reference_rscc_restricted.png"
+                "${out_dir}/lig_vs_reference_rscc_sa_altloc.png"
 }
 
 do_filter1_ref_comparison() {
     do_plot_lig_vs_ref_filter1
-    do_plot_residues_vs_ref_backbone
 }
 
 ######################################################################
@@ -2716,12 +2679,27 @@ placer2_process_dataset() {
             continue
         fi
 
-        echo "  Running PLACER on: ${dataset}_backbone_refined_${model_idx}.pdb (ligand: ${lig_name}.mol2, predict_ligand=${lig_id})"
+        local placer2_n="$num_placer2_confs"
+        if [ -z "$placer2_n" ]; then
+            local heavy_atoms=$(count_heavy_atoms_mol2 "$ligand_file")
+            if [ -z "$heavy_atoms" ] || [ "$heavy_atoms" -le 0 ]; then
+                log_issue "${dataset}" "ERROR [${dataset}]: could not count heavy atoms in ${ligand_file}; skipping PLACER2 for model ${model_idx}." err
+                continue
+            fi
+            # +1 (not a bare 10x): keeps the auto count off the round multiples of 10 that a
+            # bare heavy_atoms*10 would always land on, making it less likely to multiply out to
+            # an exact multiple of DESPOT's CHUNK_SIZE (2000) together with the surviving
+            # filter_1 cluster_reps count - same motivation as the old fixed default's 251 (see
+            # num_placer2_confs above), just applied per-ligand instead of as one fixed count.
+            placer2_n=$((heavy_atoms * 10 + 1))
+        fi
+
+        echo "  Running PLACER on: ${dataset}_backbone_refined_${model_idx}.pdb (ligand: ${lig_name}.mol2, predict_ligand=${lig_id}, -n ${placer2_n})"
 
         if ! python "$RUN_PLACER_PY" \
             --ifile "${pdb_file}" \
             --odir "${out_dir}/." \
-            -n ${num_placer2_confs} \
+            -n ${placer2_n} \
             --ligand_file "LIG:${ligand_file}" \
             --predict_ligand "${lig_id}" \
             --ignore_ligand_hydrogens; then
@@ -4204,8 +4182,9 @@ do_plot_cluster_reps_rscc() {
 
 # aggregate_protein_rscc: scatter plots comparing every protein residue's
 # RSCC (apo vs backbone vs final), pooling the per-residue csvs already
-# written by calc_apo_rscc, calc_backbone_refined_rscc, and
-# calc_final_refined_rscc.
+# written by calc_apo_rscc and calc_final_refined_rscc - backbone-refined
+# csvs no longer exist since calc_backbone_refined_rscc was removed, so
+# that half of the comparison is empty now.
 do_aggregate_protein_rscc() {
     conda_activate "$CONDA_ENV_EVAL"
 
@@ -4215,7 +4194,8 @@ do_aggregate_protein_rscc() {
         "$run_name" "$placer_run_name" "$filter_run_name" \
         "$placer2_run_name" "$filter2_run_name" "$final_run_name" \
         --datasets-dir "$DATASETS_DIR" --datasets-file "$DATASETS_FILE" \
-        --rotamer-run-name "$rotamer_run_name" --despot-run-name "$despot_run_name"
+        --rotamer-run-name "$rotamer_run_name" --despot-run-name "$despot_run_name" \
+        --input-pdb-pattern "$INPUT_PDB_PATTERN"
     echo "All jobs completed"
     print_elapsed "$start_time"
 }
@@ -4264,7 +4244,8 @@ do_plot_protein_rscc_pooled() {
     python "$PLOT_PROTEIN_RSCC_POOLED_PY" \
         "$run_name" "$placer_run_name" "$filter_run_name" \
         "$placer2_run_name" "$filter2_run_name" "$final_run_name" \
-        --datasets-dir "$DATASETS_DIR" --datasets-file "$DATASETS_FILE" --graphs-dir "$out_dir"
+        --datasets-dir "$DATASETS_DIR" --datasets-file "$DATASETS_FILE" --graphs-dir "$out_dir" \
+        --input-pdb-pattern "$INPUT_PDB_PATTERN"
     echo "All jobs completed"
     print_elapsed "$start_time"
 }
@@ -4273,8 +4254,10 @@ do_plot_protein_rscc_pooled() {
 # Stage 9 member: plot_rotamer_vs_pipeline (moved from the old Stage 7f - runs whenever
 # rotamer_run_name is given, not gated behind -c)
 ######################################################################
-# Per-residue RSCC of optimized.pdb (7d) vs final_model_refined and backbone_refined, restricted
-# to residues_with_placer_conformers.csv, pooled across datasets, into stage9_graphs_dir.
+# Per-residue RSCC of optimized.pdb (7d) vs final_model_refined, restricted to
+# residues_with_placer_conformers.csv, pooled across datasets, into stage9_graphs_dir.
+# (Previously also vs backbone_refined - calc_backbone_refined_rscc was removed, so that
+# half of plot_rotamer_vs_pipeline.py's output is empty now.)
 
 do_plot_rotamer_vs_pipeline() {
     conda_activate "$CONDA_ENV_EVAL"
@@ -4293,8 +4276,7 @@ do_plot_rotamer_vs_pipeline() {
 rotamer_vs_pipeline_outputs_exist() {
     local out_dir
     out_dir=$(stage9_graphs_dir)
-    files_exist "${out_dir}/rotamer_refined_vs_final_refined_rscc_restricted.png" \
-                "${out_dir}/rotamer_refined_vs_backbone_refined_rscc_restricted.png"
+    files_exist "${out_dir}/rotamer_refined_vs_final_refined_rscc_restricted.png"
 }
 
 ######################################################################
@@ -4511,9 +4493,8 @@ stage2_placer() {
 stage3_filter() {
     run_step "Stage 3a: filter (${filter_run_name})" do_filter
     run_step "Stage 3b: rsr_backbone (${filter_run_name})" do_rsr_backbone
-    run_step "Stage 3c: calc_backbone_refined_rscc (${filter_run_name})" do_calc_backbone_rscc
     if [ "$compare_ref_set" -eq 1 ]; then
-        run_step_pooled_replot "Stage 3d: plot_lig_vs_ref_filter1 + plot_residues_vs_ref_backbone (${filter_run_name})" \
+        run_step_pooled_replot "Stage 3d: plot_lig_vs_ref_filter1 (${filter_run_name})" \
             filter1_ref_comparison_outputs_exist do_filter1_ref_comparison
     fi
 }

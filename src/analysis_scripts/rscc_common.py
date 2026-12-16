@@ -51,6 +51,11 @@ def build_common_argparser(description):
                          'exists for a given dataset (requires --despot-run-name too).')
     p.add_argument('--despot-run-name', default='',
                     help='Optional: see --rotamer-run-name.')
+    p.add_argument('--input-pdb-pattern', default='{dataset}-aligned-structure.pdb',
+                    help="Apo structure filename pattern within DATASETS_DIR/<dataset>/ "
+                         "(same pattern program.sh's INPUT_PDB_PATTERN uses); '{dataset}' is "
+                         "replaced with the dataset name. calc_apo_rscc names its output csv "
+                         "after this same structure name (<pattern%%.pdb>_rscc.csv).")
     return p
 
 
@@ -110,6 +115,11 @@ def build_pooled_argparser(description, positional_names=None):
                     help='Path to newline-delimited list of dataset names')
     p.add_argument('--graphs-dir', required=True,
                     help='Output directory for the pooled (cross-dataset) plot(s)')
+    p.add_argument('--input-pdb-pattern', default='{dataset}-aligned-structure.pdb',
+                    help="Apo structure filename pattern within DATASETS_DIR/<dataset>/ "
+                         "(same pattern program.sh's INPUT_PDB_PATTERN uses); '{dataset}' is "
+                         "replaced with the dataset name. calc_apo_rscc names its output csv "
+                         "after this same structure name (<pattern%%.pdb>_rscc.csv).")
     return p
 
 
@@ -2531,7 +2541,12 @@ def _collect_dataset_rscc(datasets_dir, dataset, args):
     RSCC values are computed here."""
     dataset_dir = Path(datasets_dir) / dataset
 
-    apo_csv = dataset_dir / f'{dataset}-aligned-structure_rscc.csv'
+    # calc_apo_rscc (0b) names this csv after the actual apo structure file
+    # (--input-pdb-pattern, same pattern as program.sh's INPUT_PDB_PATTERN),
+    # not a fixed name - e.g. "{dataset}-aligned-structure_rscc.csv" or
+    # "{dataset}-pandda-input_rscc.csv".
+    structure_name = args.input_pdb_pattern.replace('{dataset}', dataset)
+    apo_csv = dataset_dir / f"{structure_name[:-len('.pdb')]}_rscc.csv"
     apo_df = read_calc_rscc_csv(apo_csv)
     apo_vals = {}
     for residue, rscc in zip(apo_df['residue'], apo_df['rscc']):
@@ -2610,6 +2625,7 @@ def run_rscc_aggregator(args):
         ('apo', 'final', 'Final vs Apo', 'final_vs_apo'),
         ('backbone', 'final', 'Final vs Backbone', 'final_vs_backbone'),
     ]
+    skipped_counts = {tag: 0 for _, _, _, tag in comparisons}
 
     for dataset in datasets:
         df = _collect_dataset_rscc(args.datasets_dir, dataset, args)
@@ -2625,7 +2641,7 @@ def run_rscc_aggregator(args):
             paired = conformer_df.dropna(subset=[xcol, ycol])
             out_name = f'protein_{tag}_rscc_placer_conformers.png'
             if paired.empty:
-                print(f'  {dataset}: no data points for {out_name}; skipping.')
+                skipped_counts[tag] += 1
                 continue
             plot_rscc_scatter(
                 paired[xcol], paired[ycol],
@@ -2639,6 +2655,15 @@ def run_rscc_aggregator(args):
                     columns={xcol: f'{xcol}_rscc', ycol: f'{ycol}_rscc'}
                 ),
             )
+
+    # One summary line per comparison instead of a print per dataset - a
+    # comparison with no backbone-refined RSCC csvs on disk at all (e.g. a
+    # pipeline that no longer runs calc_backbone_refined_rscc) would otherwise
+    # print the same "no data points" line for every single dataset, forever.
+    for _, _, _, tag in comparisons:
+        if skipped_counts[tag]:
+            print(f'  protein_{tag}_rscc_placer_conformers.png: skipped for '
+                  f'{skipped_counts[tag]}/{len(datasets)} datasets (no paired data).')
 
 
 def run_rscc_aggregator_pooled(args):
