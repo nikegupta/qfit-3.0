@@ -14,10 +14,10 @@ one entry per residue (key is any hashable, e.g. (chain_id, resi)). Each candida
   - `.template`: an object with `.vdw_radius`/`.e` arrays, atom order matching `.coor`'s atom axis
   - `.sidechain_mask`: (natoms,) bool
   - `.fixed`: bool - True means this residue has exactly one, always-kept candidate
-`cost_of(candidate_pool)` must return a (n_candidates,) array where LOWER IS ALWAYS BETTER
-(matching build_final_model's own MSE convention) - rotamer_optimize passes -RSCC, since "lower
-cost" and "higher RSCC" mean the same thing here; the resolver itself never needs to know which
-metric it actually is.
+`cost_of(candidate_pool)` must return a (n_candidates,) array where LOWER IS ALWAYS BETTER.
+Both callers (build_final_model.py and rotamer_optimize.py) score candidates by RSCC and pass
+-RSCC as the cost, since "lower cost" and "higher RSCC" mean the same thing here; the resolver
+itself never needs to know which metric it actually is.
 """
 import numpy as np
 
