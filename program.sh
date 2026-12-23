@@ -2035,7 +2035,8 @@ placer_process_dataset() {
             -n ${placer_n} \
             --ligand_file "LIG:${ligand_mol2}" \
             --predict_ligand "${lig_id}" \
-            --ignore_ligand_hydrogens; then
+            --ignore_ligand_hydrogens \
+            --exclude_common_ligands; then
             log_issue "${dataset}" "ERROR [${dataset}]: PLACER failed for ${pdb_name}.pdb (ligand $(basename "$ligand_mol2")) - see traceback above. This peak's ligand conformer will be missing from round-1 output." err
         fi
     done
@@ -2044,6 +2045,16 @@ export -f placer_process_dataset
 
 do_placer() {
     conda_activate "$CONDA_ENV_PLACER"
+
+    # Cap PLACER's own CPU-side thread pools (PyTorch/OpenMP/BLAS underneath
+    # run_PLACER.py). Left uncapped, a single job has been observed spawning
+    # 250+ threads during its CPU-bound preprocessing step; with NUM_GPUS jobs
+    # running concurrently (one per GPU slot) that multiplies out to enough
+    # threads to oversubscribe the whole node - suspected contributor to a
+    # crash seen when running 4 concurrent PLACER jobs on a 4-GPU node.
+    # Scoped to just this stage (exported here, unset below). Verified at 1
+    # thread/job first, then tuned up; current value 12.
+    export OMP_NUM_THREADS=12 OPENBLAS_NUM_THREADS=12 MKL_NUM_THREADS=12 NUMEXPR_NUM_THREADS=12 VECLIB_MAXIMUM_THREADS=12
 
     echo "Starting run on GPU(s): ${GPU_IDS_ARR[*]}"
     local start_time=$(date +%s)
@@ -2055,6 +2066,7 @@ do_placer() {
 
     echo "All jobs completed"
     print_elapsed "$start_time"
+    unset OMP_NUM_THREADS OPENBLAS_NUM_THREADS MKL_NUM_THREADS NUMEXPR_NUM_THREADS VECLIB_MAXIMUM_THREADS
     conda_deactivate
 }
 
@@ -2702,7 +2714,8 @@ placer2_process_dataset() {
             -n ${placer2_n} \
             --ligand_file "LIG:${ligand_file}" \
             --predict_ligand "${lig_id}" \
-            --ignore_ligand_hydrogens; then
+            --ignore_ligand_hydrogens \
+            --exclude_common_ligands; then
             log_issue "${dataset}" "ERROR [${dataset}]: PLACER2 failed for model ${model_idx} (${pdb_file}, ligand ${lig_name}.mol2) - see traceback above. This window's ligand conformer will be missing from round-2 output." err
         fi
     done
@@ -2711,6 +2724,13 @@ export -f placer2_process_dataset
 
 do_placer2() {
     conda_activate "$CONDA_ENV_PLACER"
+
+    # Cap PLACER's own CPU-side thread pools - see do_placer's own comment for
+    # why (observed 250+ threads per job, suspected contributor to a crash
+    # when running concurrent PLACER jobs across all GPUs on a node). Scoped
+    # to just this stage (exported here, unset below). Verified at 1
+    # thread/job first, then tuned up; current value 12.
+    export OMP_NUM_THREADS=12 OPENBLAS_NUM_THREADS=12 MKL_NUM_THREADS=12 NUMEXPR_NUM_THREADS=12 VECLIB_MAXIMUM_THREADS=12
 
     echo "Starting run on GPU(s): ${GPU_IDS_ARR[*]}"
     local start_time=$(date +%s)
@@ -2722,6 +2742,7 @@ do_placer2() {
 
     echo "All jobs completed"
     print_elapsed "$start_time"
+    unset OMP_NUM_THREADS OPENBLAS_NUM_THREADS MKL_NUM_THREADS NUMEXPR_NUM_THREADS VECLIB_MAXIMUM_THREADS
     conda_deactivate
 }
 

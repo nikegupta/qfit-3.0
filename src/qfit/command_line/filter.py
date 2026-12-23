@@ -1,63 +1,8 @@
 """
 filter.py - selects each spatial cluster's representative conformer by RSCC
-(real-space correlation coefficient) against a single event map, instead of
-raw MSE.
+(real-space correlation coefficient) against a single event map
 
-Why: an earlier version of this script's per-conformer selection score was
-mse = np.mean((model_density - target_density) ** 2), computed directly on
-the model density generated at a fixed B-factor (20) and the experimental
-event map's own (arbitrary, per-map) amplitude scale, with no fitted
-scale/offset between the two. In practice the model density's absolute
-magnitude can be several times the target map's, and that mismatch - not
-genuine shape/fit disagreement - can dominate the squared-error term. This
-lets a conformer whose incidental density amplitude happens to sit closer
-to the map's scale win over one that is a genuinely better shape match
-(higher correlation, i.e. higher RSCC) against the same density. See mac1
-x4250, cluster 2: its MSE-selected representative (model 47/48) has
-RSCC=0.560, while a different sampled conformer in the very same cluster
-(model 169) has RSCC=0.680 and a lower (better) MSE only after an
-after-the-fact best-fit scale/offset is applied - i.e. raw MSE ranked the
-worse-fitting conformer higher.
-
-A later attempt fixed that scale mismatch by fitting a global affine
-correction (MapScaler, scaling each event map onto the apo structure's own
-calculated-density scale) before scoring with MSE. That made things much
-worse in practice (mac1 filter_4: matched reference ligands dropped from
-~780-886 to 120 out of 1215, and empty cluster_reps.csv jumped from
-~200/1013 datasets to 859/1013) - PanDDA BDC event maps are sparse,
-background-subtracted difference maps that carry real signal almost
-exclusively at the ligand binding site and are near-zero/noise everywhere
-else in the protein, so fitting one global scale/offset against the whole
-apo structure is dominated by noise far from the binding site and produces
-an unstable, dataset-dependent correction (sampled S ranged ~0.88-5.3, k
-~0.85-1.06 across datasets) whose additive offset term can flip which
-candidate conformer has the lower MSE, in either direction, independent of
-which one is the genuinely better fit.
-
-RSCC (a Pearson correlation coefficient between model and target density)
-is scale- and offset-invariant by construction, so it doesn't have either
-failure mode, and needs no map-scaling step at all.
-
-Scope of the change: the per-conformer selection score (_convertAndScoreLigand,
-used by _selectClusterRepresentative and the top-N cut in run()) is computed
-against only the *first* event map - a deliberate computational trade-off,
-since different event maps for the same dataset correlate very highly with
-each other for RSCC-ranking purposes, and this score is computed for every
-sampled conformer (hundreds per placer_file). The already-selected cluster
-representatives are then still rescored against *every* event map by
-_calcRSCCofClusters (taking the best), since that result feeds downstream
-filtering (RSCC cutoff, halogen/sulfonyl overfit checks, clash
-resolution) where checking every map matters more and there are only a
-handful of representatives left to score.
-
-Output files/columns (scores.csv, top_scores.csv, cluster_reps.csv,
-all_cluster_reps.csv, cluster_members.csv) keep the literal 'mse' column
-header even though it holds a first-event-map RSCC value rather than an
-MSE - despot_filter.py reads that column by name
-(CLUSTER_REPS_ORIGINAL_COLUMNS) and still treats it as a cost to minimize
-via its own Pareto-front logic. That mismatch is real but out of scope
-here; build_final_model.py and despot_filter.py keep their own separate,
-still-MSE-based scoring for now and will be addressed separately.
+TODO: rename it instead of calling it MSE
 """
 import argparse
 import glob
