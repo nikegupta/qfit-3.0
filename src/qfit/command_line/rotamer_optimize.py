@@ -674,6 +674,9 @@ class Rotamer_Optimizer():
         return True
 
     def _convert_and_score_rotamer(self, n):
+        """Scores every candidate currently in self._coor_set against the FIRST event map only
+        (a computational trade-off, same reasoning as _calc_rscc_per_conformer below) by RSCC,
+        keeping only the top n (highest RSCC)."""
         first_event_map_name = list(self.event_maps.keys())[0] #only use the 1st event map right now, could change
         scaled_bulk_solvent = 0 #from qfit, maybe should be different
 
@@ -698,25 +701,20 @@ class Rotamer_Optimizer():
         transformer = get_transformer("qfit", residue, self.event_maps_models[first_event_map_name])
 
         #convert and score this set of rotamers
-        scores = []
         rsccs = []
         mask = transformer.get_conformers_mask(self._coor_set, self._rmask)
         target = self.event_maps[first_event_map_name].array[mask]
         for density in transformer.get_conformers_densities(self._coor_set, bfactor_array):
             model = density[mask]
             np.maximum(model, scaled_bulk_solvent, out=model)
-            mse = np.mean((model - target) ** 2)
-            scores.append(mse)
-
             correlation_matrix = np.corrcoef(model, target)
             rscc = correlation_matrix[0, 1]
             rsccs.append(rscc)
 
-        # Sort by score ascending and filter down
-        sorted_indices = np.argsort(scores)
+        # Sort by RSCC descending (higher is better) and filter down
+        sorted_indices = np.argsort(rsccs)[::-1]
         top_indices = sorted_indices[:n]
         self._coor_set = [self._coor_set[i] for i in top_indices]
-        self._rsccs = [rsccs[i] for i in top_indices]
 
     def _calc_rscc_all_events(self):
         scaled_bulk_solvent = 0 #from qfit, maybe should be different
@@ -754,34 +752,35 @@ class Rotamer_Optimizer():
         return top_rscc
 
     def _calc_rscc_per_conformer(self, coor_set):
-        """Like _calc_rscc_all_events, but returns one RSCC per conformer in coor_set (still the
-        max across event maps for each) instead of collapsing every (conformer, event map) pair
-        down to a single global max. Used to score every candidate in a residue's last-chi-angle
-        sampling pool individually, so clash resolution has real alternatives - not just the
-        single best one - to search over. Operates on `coor_set` directly rather than
-        self._coor_set so it doesn't disturb whatever the caller is using that for."""
+        """Returns one RSCC per conformer in coor_set, against the FIRST event map only - unlike
+        _calc_rscc_all_events, this runs once per candidate in a residue's whole last-chi-angle
+        sampling pool (mass-scoring, not a single threshold check), and different event maps for
+        the same dataset correlate very highly with each other for RSCC-ranking purposes, so
+        checking every map here would be an inefficient use of runtime for little accuracy gain -
+        same reasoning as filter.py/build_final_model.py's own first-event-map-only scoring.
+        Used so clash resolution has real alternatives - not just the single best one - to
+        search over. Operates on `coor_set` directly rather than self._coor_set so it doesn't
+        disturb whatever the caller is using that for."""
         scaled_bulk_solvent = 0
         n = len(coor_set)
-        per_conformer = np.full(n, -np.inf)
 
         (chainid, resi, icode) = self.current_residue.identifier_tuple
         default_bfactor = 20
         bfactor_array = [default_bfactor] * n
 
-        for event_map_name in list(self.event_maps.keys()):
-            # .copy() required - see the matching comment in _convert_and_score_rotamer.
-            residue = self.base_structure.extract(f"chain {chainid} and resi {resi}").copy()
-            transformer = get_transformer("qfit", residue, self.event_maps_models[event_map_name])
+        first_event_map_name = list(self.event_maps.keys())[0]
+        # .copy() required - see the matching comment in _convert_and_score_rotamer.
+        residue = self.base_structure.extract(f"chain {chainid} and resi {resi}").copy()
+        transformer = get_transformer("qfit", residue, self.event_maps_models[first_event_map_name])
 
-            mask = transformer.get_conformers_mask(coor_set, self._rmask)
-            target = self.event_maps[event_map_name].array[mask]
-            for i, density in enumerate(transformer.get_conformers_densities(coor_set, bfactor_array)):
-                model = density[mask]
-                np.maximum(model, scaled_bulk_solvent, out=model)
-                correlation_matrix = np.corrcoef(model, target)
-                rscc = correlation_matrix[0, 1]
-                if rscc > per_conformer[i]:
-                    per_conformer[i] = rscc
+        mask = transformer.get_conformers_mask(coor_set, self._rmask)
+        target = self.event_maps[first_event_map_name].array[mask]
+        per_conformer = np.empty(n)
+        for i, density in enumerate(transformer.get_conformers_densities(coor_set, bfactor_array)):
+            model = density[mask]
+            np.maximum(model, scaled_bulk_solvent, out=model)
+            correlation_matrix = np.corrcoef(model, target)
+            per_conformer[i] = correlation_matrix[0, 1]
 
         return per_conformer
 

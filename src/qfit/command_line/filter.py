@@ -1,3 +1,9 @@
+"""
+filter.py - selects each spatial cluster's representative conformer by RSCC
+(real-space correlation coefficient) against a single event map
+
+TODO: rename it instead of calling it MSE
+"""
 import argparse
 import glob
 from pathlib import Path
@@ -417,7 +423,7 @@ class Filter():
                 self.base_binding_sites.update({placer_file: self._getBaseBindingSite(placer_file)})
                 self.coor_sets.update({placer_file: self._getBindingSiteConformers(models, placer_file)})
 
-                #convert to density
+                #convert to density and score against the first event map only (RSCC)
                 self.scores.update({placer_file: self._convertAndScoreLigand(placer_file)})
 
                 # #look at all event map scores
@@ -431,8 +437,9 @@ class Filter():
             print(f'total input conformers across all placer_files: {total_conformers}')
             print(f'filtering down to top {self.n} models ({self.filter_proportion:.1%} of total)')
 
-            #get top N
-            top_n = heapq.nsmallest(self.n,((val, key, idx) for key, lst in self.scores.items() for idx, val in enumerate(lst)))
+            #get top N by RSCC (highest first) - note this is nlargest, not
+            #nsmallest, since a higher RSCC is a better fit
+            top_n = heapq.nlargest(self.n,((val, key, idx) for key, lst in self.scores.items() for idx, val in enumerate(lst)))
 
             #write output files
             output_csv = output_folder + '/scores.csv'
@@ -448,7 +455,10 @@ class Filter():
             #                 f.write(f'{event_map},{placer_file},{i},{score}')
             #                 f.write('\n')
 
-            #write outputcsv
+            #write outputcsv - column kept as 'mse' for schema compatibility
+            #with downstream consumers (e.g. despot_filter.py's
+            #CLUSTER_REPS_ORIGINAL_COLUMNS); the value itself is now the
+            #first-event-map RSCC, not an MSE. See module docstring.
             with open(output_csv, 'w+') as f:
                 f.write('placer_file,index,mse')
                 f.write('\n')
@@ -643,6 +653,11 @@ class Filter():
         set, so both csvs share the same columns and can be compared
         directly - including which placer_file and conformer index within it
         each cluster rep came from.
+
+        The 'mse' column is kept under that name for schema compatibility
+        with downstream consumers (see module docstring); its value here is
+        the representative's first-event-map RSCC, the same score used to
+        select it in _selectClusterRepresentative.
         """
         with open(path, 'w+') as f:
             f.write('placer_file,index,mse,cluster,rscc,num_members')
@@ -703,10 +718,11 @@ class Filter():
 
         `clusters` is self.clusters (cluster_id -> list of
         (score, placer_file, index, ligand_coor) tuples). `scores` is
-        self.scores (placer_file -> list of mse scores, one per conformer
-        index). `cluster_reps`/`cluster_rsccs` should be the *unfiltered*
-        snapshots covering every raw cluster_id. `cluster_status` maps every
-        raw cluster_id to its final disposition.
+        self.scores (placer_file -> list of first-event-map RSCC scores,
+        written under the legacy 'mse' column name - see module docstring -
+        one per conformer index). `cluster_reps`/`cluster_rsccs` should be
+        the *unfiltered* snapshots covering every raw cluster_id.
+        `cluster_status` maps every raw cluster_id to its final disposition.
         `halogen_rscc_without_halogen` is self.halogen_rscc_without_halogen
         (cluster_id -> halogen-less RSCC, only for halogen-containing reps
         that were actually checked by _filterHalogenOverfit).
@@ -1037,10 +1053,12 @@ class Filter():
         (score, placer_file, index, ligand_coor) tuples belonging to one
         cluster (the same shape as the entries in self.clusters[cluster_id]).
 
-        Picks the member with the lowest map-fit MSE score, i.e. the
-        conformer that agrees best with the event map.
+        Picks the member with the highest RSCC against the first event map
+        (self.scores, via _convertAndScoreLigand), i.e. the conformer that
+        correlates best with that map's density - scale- and
+        offset-invariant by construction (see module docstring).
         """
-        return min(members, key=lambda member: member[0])
+        return max(members, key=lambda member: member[0])
 
     def _spatialClustering(self, top_n):
         """Spatially clusters the ligands of the top_n models based on
@@ -1150,9 +1168,8 @@ class Filter():
             clusters[cluster_id].append(entry_info[i])
         self.clusters = clusters
 
-        # pick each cluster's representative conformer (either the
-        # best-scoring member, or the member closest to the cluster centroid
-        # - see _selectClusterRepresentative)
+        # pick each cluster's representative conformer (the member with the
+        # highest first-event-map RSCC - see _selectClusterRepresentative)
         self.cluster_reps = {}
         for cluster_id in clusters:
             cluster_size = len(clusters[cluster_id])
@@ -1355,6 +1372,17 @@ class Filter():
             out.write("END\n")   
 
     def _convertAndScoreLigand(self, placer_file):
+        """
+        Scores every conformer sampled for placer_file against a single
+        event map (the first one loaded) with RSCC (a Pearson correlation
+        coefficient between model and target density) - see module docstring
+        for why. Only the first event map is used here (a computational
+        trade-off: different event maps for the same dataset correlate very
+        highly with each other for RSCC-ranking purposes, and this runs once
+        per sampled conformer, hundreds of times per placer_file). The
+        eventually-selected cluster representatives are still rescored
+        against every event map downstream, in _calcRSCCofClusters.
+        """
         first_event_map_name = list(self.event_maps.keys())[0] #only use the 1st event map right now, could change
         scaled_bulk_solvent = 0 #from qfit, maybe should be different
         coor_set = self.coor_sets[placer_file]
@@ -1381,12 +1409,14 @@ class Filter():
 
             target = self.event_maps[first_event_map_name].array[mask]
 
-            mse = np.mean((model - target) ** 2)
-            scores.append(mse)
+            correlation_matrix = np.corrcoef(model, target)
+            rscc = correlation_matrix[0, 1]
+            scores.append(rscc)
 
         return scores
     
     def _convertAndScoreLigandAllEvents(self, placer_file):
+        """Unused - kept for parity in case it's ever wired back in."""
         all_scores = {}
         for event_map_name in list(self.event_maps.keys()):
             scaled_bulk_solvent = 0 #from qfit, maybe should be different
@@ -1414,8 +1444,9 @@ class Filter():
 
                 target = self.event_maps[event_map_name].array[mask]
 
-                mse = np.mean((model - target) ** 2)
-                scores.append(mse)
+                correlation_matrix = np.corrcoef(model, target)
+                rscc = correlation_matrix[0, 1]
+                scores.append(rscc)
             all_scores.update({event_map_name: scores})
         
         return all_scores

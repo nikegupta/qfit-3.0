@@ -13,9 +13,9 @@ from qfit.xtal.transformer import get_transformer
 from qfit.command_line.calc_rscc import parse_bdc, DEFAULT_BFACTOR
 
 # Default margin (in standard deviations of that axis, across a cluster's own candidates) a
-# candidate must beat another by, in BOTH mse and normalized DESPOT score, to count as
-# dominating it for the Pareto front - see pareto_front()'s own docstring for why this isn't 0
-# (the original, unmargined comparison).
+# candidate must beat another by, in BOTH first-event-map RSCC and normalized DESPOT score, to
+# count as dominating it for the Pareto front - see pareto_front()'s own docstring for why this
+# isn't 0 (the original, unmargined comparison).
 PARETO_MARGIN_STD = 0.05
 
 
@@ -23,10 +23,11 @@ def build_argparser():
     p = argparse.ArgumentParser(
         description="Reselects, per filter2 cluster, which placer2 ligand conformer becomes "
                     "that cluster's final pose - instead of always keeping filter2's own "
-                    "MSE-selected representative - by trading off DESPOT binding-energy score "
-                    "against a real, internally-computed RSCC (via qfit's own transformer - no "
-                    "external calc_rscc/dummy-pdb shimmy needed). Per cluster: takes the "
-                    "MSE-vs-normalized-DESPOT Pareto front over that cluster's members "
+                    "first-event-map-RSCC-selected representative - by trading off DESPOT "
+                    "binding-energy score against a real, internally-computed, every-map RSCC "
+                    "(via qfit's own transformer - no external calc_rscc/dummy-pdb shimmy "
+                    "needed). Per cluster: takes the first-event-map-RSCC-vs-normalized-DESPOT "
+                    "Pareto front over that cluster's members "
                     "(filter2_dir/cluster_members.csv), computes each front member's RSCC "
                     "against every given map (max across maps), and keeps whichever member "
                     "maximizes RSCC - rscc_weight*normalized_DESPOT - but only if that winner's "
@@ -104,8 +105,9 @@ def build_argparser():
     p.add_argument(
         '--pareto-margin-std', dest='pareto_margin_std', type=float,
         default=PARETO_MARGIN_STD, metavar='<float>',
-        help='How many standard deviations of margin (per axis: MSE, normalized DESPOT score) a '
-             'candidate must beat another by to count as dominating it for the Pareto front - '
+        help='How many standard deviations of margin (per axis: first-event-map RSCC, '
+             'normalized DESPOT score) a candidate must beat another by to count as dominating '
+             'it for the Pareto front - '
              f'see pareto_front()\'s docstring (default: {PARETO_MARGIN_STD}). 0 recovers the '
              'original, unmargined comparison.'
     )
@@ -129,10 +131,10 @@ def build_argparser():
     return p
 
 
-def pareto_front(mses, scores, margin_std=PARETO_MARGIN_STD):
-    """Returns a bool list, True for every index i whose (mse, score) is non-dominated. Point j
+def pareto_front(costs, scores, margin_std=PARETO_MARGIN_STD):
+    """Returns a bool list, True for every index i whose (cost, score) is non-dominated. Point j
     dominates point i only if it beats i by MORE than margin_std standard deviations (of that
-    axis, computed across every point passed in here) in BOTH mse and normalized DESPOT score -
+    axis, computed across every point passed in here) in BOTH cost and normalized DESPOT score -
     not the plain "less-or-equal in both, strictly lower in at least one" comparison this
     started as. That plain comparison is highly sensitive to noise-level differences between
     near-identical candidates: a candidate can get pruned off the front - and so never have its
@@ -143,16 +145,21 @@ def pareto_front(mses, scores, margin_std=PARETO_MARGIN_STD):
     larger front. margin_std=0 recovers the original, strict comparison exactly (a 0-point
     margin can never exceed 0, so it degrades to the plain <=/< comparison above's intent, aside
     from the "at least one strictly lower" nuance no longer being separately required once both
-    dimensions must already each be strictly margin-better). O(n^2), fine at per-cluster sizes."""
-    mses = np.asarray(mses, dtype=float)
+    dimensions must already each be strictly margin-better). O(n^2), fine at per-cluster sizes.
+
+    Both axes are lower-is-better costs by convention - a caller scoring by a higher-is-better
+    metric (e.g. RSCC) passes its negation. See main()'s call site, which passes
+    -member['mse'] (that field actually holds filter2's first-event-map RSCC, under its legacy
+    'mse' column name - see filter.py's own module docstring)."""
+    costs = np.asarray(costs, dtype=float)
     scores = np.asarray(scores, dtype=float)
-    n = len(mses)
-    mse_margin = margin_std * mses.std()
+    n = len(costs)
+    cost_margin = margin_std * costs.std()
     score_margin = margin_std * scores.std()
     non_dominated = []
     for i in range(n):
         dominated = any(
-            j != i and mses[j] <= mses[i] - mse_margin and scores[j] <= scores[i] - score_margin
+            j != i and costs[j] <= costs[i] - cost_margin and scores[j] <= scores[i] - score_margin
             for j in range(n)
         )
         non_dominated.append(not dominated)
@@ -535,7 +542,10 @@ def main():
             drop('no member has a DESPOT score')
             continue
 
-        nondominated = pareto_front([m['mse'] for m in member_infos],
+        # member['mse'] is filter2's first-event-map RSCC (higher is better), carried through
+        # under its legacy 'mse' column name - negate it so pareto_front's lower-is-better cost
+        # convention still holds (same sign convention as SidechainClashResolver's cost=-rscc).
+        nondominated = pareto_front([-m['mse'] for m in member_infos],
                                      [m['normalized_score'] for m in member_infos],
                                      margin_std=args.pareto_margin_std)
 

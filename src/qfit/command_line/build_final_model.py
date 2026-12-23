@@ -26,14 +26,14 @@ from qfit.command_line.ligand_clash import (
 BACKBONE_ATOM_NAMES = {'N', 'CA', 'C', 'O', 'OXT'}
 
 # per-residue candidate pool built by _scoreAndSelectBest and consumed by
-# SidechainClashResolver. coor: (n_candidates, natoms, 3); mse: (n_candidates,)
-# - both indexed identically to placer_file/model_idx (lists, length
-# n_candidates). template/sidechain_mask describe the atoms (same for every
-# candidate of this residue - see _gatherResidueConformers). fixed residues
-# (no PLACER conformer found) get a single candidate: the apo coordinates.
+# SidechainClashResolver (via cost=-rscc, since the resolver always minimizes). coor:
+# (n_candidates, natoms, 3); rscc: (n_candidates,) - both indexed identically to
+# placer_file/model_idx (lists, length n_candidates). template/sidechain_mask describe the
+# atoms (same for every candidate of this residue - see _gatherResidueConformers). fixed
+# residues (no PLACER conformer found) get a single candidate: the apo coordinates.
 _ResidueCandidates = namedtuple(
     'ResidueCandidates',
-    ['coor', 'mse', 'placer_file', 'model_idx', 'template', 'sidechain_mask', 'fixed'],
+    ['coor', 'rscc', 'placer_file', 'model_idx', 'template', 'sidechain_mask', 'fixed'],
 )
 
 
@@ -137,7 +137,7 @@ def build_argparser():
         default=CLASH_DOMAIN_TOP_K,
         metavar="<int>",
         type=int,
-        help="Sidechain-sidechain clash detection: number of lowest-MSE candidates "
+        help="Sidechain-sidechain clash detection: number of highest-RSCC candidates "
              "considered per residue during joint clash-group solving before falling "
              f"back to the full candidate pool (default: {CLASH_DOMAIN_TOP_K})",
     )
@@ -161,7 +161,7 @@ def build_argparser():
              "across all its gathered candidates) comes within this many Angstrom of the "
              f"ligand instance's own bounding sphere (default: {LIGAND_CLASH_PREFILTER_MARGIN}). "
              "Clashing candidates (--clash_vdw_scale/--hbond_clash_vdw_scale, sidechain atoms "
-             "only) are excluded before MSE scoring ever runs on them.",
+             "only) are excluded before RSCC scoring ever runs on them.",
     )
     return p
 
@@ -255,7 +255,7 @@ class FinalModelBuilder():
         every ligand pose from the multimodel pdb - to output_folder/final_model.pdb.
 
         Candidate conformers that clash with a surviving ligand instance (every row of
-        filter2's own cluster_reps.csv - see ligand_clash.py) are excluded before MSE scoring
+        filter2's own cluster_reps.csv - see ligand_clash.py) are excluded before RSCC scoring
         ever runs on them - _filterLigandClashingConformers, called below. A residue whose
         every candidate gets excluded this way falls back to its apo conformation via
         _scoreAndSelectBest's own pre-existing "if not conformers" path. Independently
@@ -350,15 +350,15 @@ class FinalModelBuilder():
                       f'any placer file (not a dealbreaker, just flagging for awareness): {missing_str}')
 
             #drop any gathered conformer that clashes with a surviving ligand instance,
-            #before MSE scoring below ever runs on it - see ligand_clash.py and this
+            #before RSCC scoring below ever runs on it - see ligand_clash.py and this
             #method's own docstring
             time0 = time.time()
             self._filterLigandClashingConformers(output_folder)
             print(f'filtered ligand-clashing conformers in {time.time() - time0:.2f}s')
 
-            #score every conformer of every residue (pooled mask per residue, MSE
+            #score every conformer of every residue (pooled mask per residue, RSCC
             #against the first event map only - see _scoreResidueConformers) and
-            #independently keep the single best-scoring (lowest MSE) conformer per
+            #independently keep the single best-scoring (highest RSCC) conformer per
             #residue - falling back to the apo conformation if none were found -
             #then resolve any resulting sidechain-sidechain clashes jointly (see
             #_resolveSidechainClashes)
@@ -576,17 +576,17 @@ class FinalModelBuilder():
         the FIRST event map only (self.event_maps is insertion-ordered by
         _load_event_maps's sorted glob, so this is the lowest-numbered event
         map), pooling all of that residue's conformers together into a single
-        mask (rather than masking each conformer separately). Returns one MSE
-        score per conformer (map density vs. model density - LOWER is better,
-        unlike RSCC).
+        mask (rather than masking each conformer separately). Returns one RSCC
+        (Pearson correlation coefficient between model and target density) per
+        conformer - HIGHER is better.
 
-        Scores against only one map, and by MSE rather than correlation, on
-        purpose: this step dominates build_final_model's runtime (one
-        correlation per conformer per event map, for every residue), and per
-        residue the maps mostly agree on which conformer fits best - trading a
-        small amount of accuracy (occasionally picking a conformer the full
-        multi-map RSCC comparison would not have) for a large speedup was an
-        explicit, deliberate call, not an oversight.
+        Scores against only one map on purpose: this step dominates
+        build_final_model's runtime (one correlation per conformer per event
+        map, for every residue), and per residue the maps mostly agree on
+        which conformer fits best - trading a small amount of accuracy
+        (occasionally picking a conformer the full multi-map RSCC comparison
+        would not have) for a large speedup was an explicit, deliberate call,
+        not an oversight.
         """
         scaled_bulk_solvent = 0 #from qfit, maybe should be different
         default_bfactor = 20 #can change
@@ -605,16 +605,17 @@ class FinalModelBuilder():
         for density in transformer.get_conformers_densities(coor_list, [default_bfactor] * n_conf):
             model = density[mask]
             np.maximum(model, scaled_bulk_solvent, out=model)
-            mse = np.mean((model - target) ** 2)
-            per_conformer_scores.append(mse)
+            correlation_matrix = np.corrcoef(model, target)
+            rscc = correlation_matrix[0, 1]
+            per_conformer_scores.append(rscc)
 
         return per_conformer_scores
 
     def _scoreAndSelectBest(self, output_folder):
         """For every residue with at least one PLACER conformer: scores every
-        gathered conformer (see _scoreResidueConformers - MSE against the
-        first event map, lower is better) and independently picks the
-        lowest-MSE one, with NO clash checking at this stage (see run()'s
+        gathered conformer (see _scoreResidueConformers - RSCC against the
+        first event map, higher is better) and independently picks the
+        highest-RSCC one, with NO clash checking at this stage (see run()'s
         docstring for why ligand clashes specifically are never checked).
         Residues with no PLACER conformer fall back to their apo conformation.
 
@@ -624,8 +625,9 @@ class FinalModelBuilder():
         slightly different backbones, which would otherwise look like a
         clash at every peptide bond). _resolveSidechainClashes finds every
         such clashing pair, groups them, and reselects each group jointly to
-        the lowest-total-MSE combination with no clash inside the group or
-        against any residue outside it.
+        the lowest-total-cost (cost = -rscc, see SidechainClashResolver)
+        combination with no clash inside the group or against any residue
+        outside it.
 
         Also writes three CSVs to output_folder:
           - residue_scores.csv: one row per residue that had at least one
@@ -637,8 +639,8 @@ class FinalModelBuilder():
           - sidechain_clash_groups.csv: one row per resolved sidechain clash
             group (empty if none were found) - see _write_clash_groups_csv.
 
-        Returns: {(chain_id, res_num): (best_coor, best_mse, template)}
-        best_mse is None for residues that fell back to the apo conformation.
+        Returns: {(chain_id, res_num): (best_coor, best_rscc, template)}
+        best_rscc is None for residues that fell back to the apo conformation.
         """
         self._candidates = {}
         residues_with_conformers = []
@@ -662,7 +664,7 @@ class FinalModelBuilder():
                 # fixed constraint on its neighbors, it just never changes.
                 self._candidates[(chain_id, res_num)] = _ResidueCandidates(
                     coor=np.asarray(template.coor)[None, :, :],
-                    mse=np.zeros(1),
+                    rscc=np.zeros(1),
                     placer_file=[None],
                     model_idx=[None],
                     template=template,
@@ -678,7 +680,7 @@ class FinalModelBuilder():
 
             self._candidates[(chain_id, res_num)] = _ResidueCandidates(
                 coor=np.stack(coor_list, axis=0),
-                mse=np.asarray(scores),
+                rscc=np.asarray(scores),
                 placer_file=[c[1] for c in conformers],
                 model_idx=[c[2] for c in conformers],
                 template=template,
@@ -686,12 +688,12 @@ class FinalModelBuilder():
                 fixed=False,
             )
 
-        # independently best (lowest-MSE) pick per residue, ignoring clashes
-        chosen_idx = {key: int(np.argmin(cand.mse)) for key, cand in self._candidates.items()}
+        # independently best (highest-RSCC) pick per residue, ignoring clashes
+        chosen_idx = {key: int(np.argmax(cand.rscc)) for key, cand in self._candidates.items()}
         initial_idx = dict(chosen_idx)
 
         resolver = SidechainClashResolver(
-            self._candidates, cost_of=lambda c: c.mse,
+            self._candidates, cost_of=lambda c: -c.rscc,
             clash_vdw_scale=self.clash_vdw_scale,
             hbond_clash_vdw_scale=self.hbond_clash_vdw_scale,
             max_clash_group_size=self.max_clash_group_size,
@@ -712,14 +714,14 @@ class FinalModelBuilder():
                 best_conformers[key] = (coor, None, cand.template)
                 continue
 
-            mse = float(cand.mse[idx])
-            best_conformers[key] = (coor, mse, cand.template)
-            summary_rows.append((key[0], key[1], len(cand.mse), mse,
+            rscc = float(cand.rscc[idx])
+            best_conformers[key] = (coor, rscc, cand.template)
+            summary_rows.append((key[0], key[1], len(cand.rscc), rscc,
                                   cand.placer_file[idx], cand.model_idx[idx]))
 
             reassigned = ' (reassigned by sidechain clash resolution)' if idx != initial_idx[key] else ''
-            print(f'{key[0]}{key[1]}: best mse {mse:.4f} from {cand.placer_file[idx]} '
-                  f'model {cand.model_idx[idx]} (of {len(cand.mse)} conformer(s)){reassigned}')
+            print(f'{key[0]}{key[1]}: best rscc {rscc:.4f} from {cand.placer_file[idx]} '
+                  f'model {cand.model_idx[idx]} (of {len(cand.rscc)} conformer(s)){reassigned}')
 
         self._write_residue_scores_csv(summary_rows, output_folder + '/residue_scores.csv')
         self._write_residue_conformer_list_csv(
@@ -734,31 +736,34 @@ class FinalModelBuilder():
         _resolveSidechainClashes (empty - header only - if none were found):
         which residues ended up jointly reselected (residues) vs. which ones
         were originally found clashing before any group expansion
-        (original_residues), and the group's total MSE before/after
-        reselection. Two independent residual-clash flags (see
+        (original_residues), and the group's total RSCC before/after
+        reselection (SidechainClashResolver's internal cost is -rscc summed
+        over the group's non-fixed members, since it always minimizes -
+        negated back here so the csv reads as a normal, higher-is-better
+        RSCC sum). Two independent residual-clash flags (see
         _resolveGroup's docstring for exactly what each means) -
         unresolved=True or hit_cap=True either one means a clash was left in
         place; check log.txt for the specific residue pair(s) still
         clashing.
         """
         with open(path, 'w+') as f:
-            f.write('residues,original_residues,size,original_size,original_mse,final_mse,'
+            f.write('residues,original_residues,size,original_size,original_rscc,final_rscc,'
                     'hit_cap,unresolved')
             f.write('\n')
             for row in group_rows:
                 residues = ';'.join(f'{c}{r}' for c, r in row['residues'])
                 original_residues = ';'.join(f'{c}{r}' for c, r in row['original_residues'])
                 f.write(f"{residues},{original_residues},{row['size']},{row['original_size']},"
-                        f"{row['original_cost']},{row['final_cost']},{row['hit_cap']},"
+                        f"{-row['original_cost']},{-row['final_cost']},{row['hit_cap']},"
                         f"{row['unresolved']}")
                 f.write('\n')
 
     def _write_residue_scores_csv(self, rows, path):
         with open(path, 'w+') as f:
-            f.write('chain,resid,num_conformers,best_mse,best_placer_file,best_model_idx')
+            f.write('chain,resid,num_conformers,best_rscc,best_placer_file,best_model_idx')
             f.write('\n')
-            for chain_id, res_num, num_conformers, best_mse, best_placer_file, best_model_idx in rows:
-                f.write(f'{chain_id},{res_num},{num_conformers},{best_mse},'
+            for chain_id, res_num, num_conformers, best_rscc, best_placer_file, best_model_idx in rows:
+                f.write(f'{chain_id},{res_num},{num_conformers},{best_rscc},'
                         f'{best_placer_file},{best_model_idx}')
                 f.write('\n')
 
@@ -801,7 +806,7 @@ class FinalModelBuilder():
         pieces = []
 
         #best-scoring (or apo-fallback) protein residue conformations
-        for (chain_id, res_num), (best_coor, best_mse, template) in self.best_conformers.items():
+        for (chain_id, res_num), (best_coor, best_rscc, template) in self.best_conformers.items():
             residue_model = template.copy()
             residue_model.coor = best_coor
             residue_model.b = 20

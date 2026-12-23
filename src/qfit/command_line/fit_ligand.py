@@ -105,13 +105,22 @@ def build_argparser():
         help="Z-map voxels within this distance (Å) of an atom of a crystal-symmetry copy of "
              "the model are not searched (default: 3.0, PanDDA's inner_mask_symmetry).",
     )
+    p.add_argument(
+        "--input_pdb_pattern",
+        default="{dataset}-aligned-structure.pdb",
+        metavar="<pattern>",
+        help="Apo structure filename within the dataset directory (same pattern "
+             "program.sh's INPUT_PDB_PATTERN uses); '{dataset}' is replaced with the dataset "
+             "id (default: %(default)s).",
+    )
     return p
 
 class LigandPlacer():
     def __init__(self, dataset, ligand_file, resolution, run_name, z_threshold=3,
                  blob_contour=2.5, min_blob_volume=5.0,
                  symmetry_tolerance=None, contact_cutoff=8.0,
-                 merge_distance=0.0, outer_mask=6.0, symmetry_mask=3.0):
+                 merge_distance=0.0, outer_mask=6.0, symmetry_mask=3.0,
+                 input_pdb_pattern='{dataset}-aligned-structure.pdb'):
         # Read in args
         self.dataset = dataset
         self.dataset_name = str(dataset).split('/')[-1]
@@ -134,11 +143,12 @@ class LigandPlacer():
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
         # Per-dataset manifest linking every fit_ligand output pdb directly to
-        # the ligand name/file that produced it. 
+        # the ligand name/file that produced it.
         self.manifest_path = self.output_dir / 'fit_ligand_manifest.csv'
 
         # Load structures and maps.
-        self.apo_structure = Structure.fromfile(f'{self.dataset}/{self.dataset_name}-aligned-structure.pdb')
+        input_pdb_name = input_pdb_pattern.replace('{dataset}', self.dataset_name)
+        self.apo_structure = Structure.fromfile(f'{self.dataset}/{input_pdb_name}')
         self.ligand_structure = Structure.fromfile(f'{self.ligand_file}')
         self.zmap = XMap.fromfile(
             f'{self.dataset}/{self.dataset_name}-z_map.native.ccp4',
@@ -544,7 +554,8 @@ def main():
                           symmetry_tolerance=args.symmetry_tolerance,
                           contact_cutoff=args.contact_cutoff,
                           merge_distance=args.merge_distance, outer_mask=args.outer_mask,
-                          symmetry_mask=args.symmetry_mask)
+                          symmetry_mask=args.symmetry_mask,
+                          input_pdb_pattern=args.input_pdb_pattern)
     placer.run()
 
 if __name__ == '__main__':
